@@ -1,0 +1,76 @@
+[build-system]
+requires = [
+    "setuptools>=77",
+    "setuptools_scm[toml]>=6.2",
+    "wheel",
+]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rms3"
+description = "Winlink RMS gateway and B2F post office over AX.25 connected mode (ax253, kiss3)."
+authors = [
+    {name = "Masen Furer KF7HVM", email = "kf7hvm@0x26.net"},
+]
+requires-python = ">=3.11"
+dependencies = [
+    "ax253 >= 0.3.0",  # ax253.link: AX.25 connected mode
+    "kiss3 >= 8.1.1",
+]
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+classifiers = [
+    "Topic :: Communications :: Ham Radio",
+    "Framework :: AsyncIO",
+    "Programming Language :: Python",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+]
+keywords = ["Ham Radio", "Winlink", "AX.25", "RMS", "B2F"]
+dynamic = ["version"]
+
+[project.urls]
+Homepage = "https://github.com/python-aprs/rms3"
+
+[project.scripts]
+rms-gateway = "rms.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+    "pytest-cov>=5",
+    "pytest-timeout>=2",
+    "ruff>=0.17",
+    "ty==0.0.107",
+]
+
+[tool.setuptools_scm]
+
+[tool.ruff]
+line-length = 90
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = [
+    "E501",   # line length is the formatter's job
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "src"]
+timeout = 30
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "--cov=rms --cov-report=term-missing --doctest-modules"
+
+[tool.coverage.report]
+fail_under = 90
+
+[tool.ty.environment]
+python-version = "3.11"
