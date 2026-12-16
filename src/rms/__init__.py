@@ -14,16 +14,22 @@ holding mail for stations that connect later::
 
 The parts work on their own too: ``cms.login`` gives a logged-in CMS
 connection, ``postoffice.serve`` runs a B2F session over any asyncio
-streams, and ``lzhuf`` is the B2 compression Winlink uses. ``rms-gateway``
+streams, and ``lzhuf`` is the B2 compression Winlink uses. ``Beacon`` sends
+ID beacons on the gateway's interface, and ``directory`` lists the gateway
+in the Winlink gateway directory. ``rms-gateway``
 (or ``python -m rms``) is a command-line gateway.
 """
 
-from . import cms, lzhuf, postoffice
+from . import beacon, cms, directory, lzhuf, postoffice
+from .beacon import Beacon
 from .cms import CmsServer, CmsSession, LoginError, Unreachable
+from .directory import Channel, WinlinkApi, keep_registered
 from .gateway import PostOfficeMode, RmsGateway
 from .postoffice import Store
 
 __all__ = [
+    "Beacon",
+    "Channel",
     "CmsServer",
     "CmsSession",
     "LoginError",
@@ -31,7 +37,11 @@ __all__ = [
     "RmsGateway",
     "Store",
     "Unreachable",
+    "WinlinkApi",
+    "beacon",
     "cms",
+    "directory",
+    "keep_registered",
     "lzhuf",
     "postoffice",
 ]

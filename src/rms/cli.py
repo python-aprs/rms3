@@ -13,6 +13,14 @@ fallback``, the default): mail is kept in ``--store`` and handed to each
 addressed station when it connects here. ``--post-office always`` needs no
 CMS or password at all. List the post office's mail with ``--list``.
 
+``--beacon-every 10`` sends an ID beacon on the KISS interface every 10
+minutes. With ``--frequency`` (MHz) and a ``WINLINK_API_KEY``, the gateway
+keeps itself listed in the Winlink gateway directory while its interface is
+up::
+
+    $ WINLINK_API_KEY=... rms-gateway --call N0CALL-10 --grid CN87AA \\
+        --frequency 145.05 --power 25 --height 30 --beacon-every 10
+
 With ``--idle-exit``, it exits after that many minutes without a connection.
 """
 
@@ -25,7 +33,9 @@ import sys
 
 from ax253.link import LinkConfig
 
+from .beacon import Beacon
 from .cms import DEFAULT_SERVER
+from .directory import Channel, WinlinkApi, keep_registered
 from .gateway import RmsGateway
 from .postoffice import Store, decode_subject
 
@@ -62,13 +72,66 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--idle-exit", type=float, default=0, help="exit after this many idle minutes"
     )
+    b = p.add_argument_group("beacon")
+    b.add_argument(
+        "--beacon-every", type=float, default=0, help="minutes between beacons (0: none)"
+    )
+    b.add_argument("--beacon-text", default="", help="default: the greeting's first line")
+    b.add_argument("--beacon-to", default="ID", help="beacon destination (default ID)")
+    b.add_argument("--beacon-path", default="", help="digipeaters, comma separated")
+    d = p.add_argument_group(
+        "gateway directory",
+        "List the gateway on winlink.org while the KISS interface is up. Needs the "
+        "web service access key the Winlink Development Team issued you, in "
+        "WINLINK_API_KEY, and --frequency.",
+    )
+    d.add_argument("--frequency", type=float, help="channel frequency, MHz")
+    d.add_argument("--baud", type=int, default=1200, help="1200, 2400, 4800 or 9600")
+    d.add_argument("--power", type=int, default=0, help="watts")
+    d.add_argument("--height", type=int, default=0, help="antenna height, feet")
+    d.add_argument("--gain", type=int, default=0, help="antenna gain, dBi")
+    d.add_argument("--direction", type=int, default=0, help="antenna azimuth, 0 = omni")
+    d.add_argument("--hours", default="24/7", help="hours of operation")
+    d.add_argument("--service-code", default="PUBLIC", help="e.g. PUBLIC or EMCOMM")
     p.add_argument("-v", "--verbose", action="count", default=0)
     args = p.parse_args(argv)
     if not args.list and not args.call:
         p.error("--call is required")
     if not 1 <= args.window <= 7:
         p.error("--window must be 1-7")
+    if args.frequency is not None and not args.grid:
+        p.error("--frequency (the gateway directory) needs --grid")
+    if args.beacon_every < 0:
+        p.error("--beacon-every can't be negative")
     return args
+
+
+def make_beacon(args: argparse.Namespace) -> Beacon | None:
+    if not args.beacon_every:
+        return None
+    return Beacon(
+        text=args.beacon_text,
+        destination=args.beacon_to,
+        path=[c.strip() for c in args.beacon_path.split(",") if c.strip()],
+        interval=args.beacon_every * 60,
+    )
+
+
+def make_channel(args: argparse.Namespace) -> Channel | None:
+    if args.frequency is None:
+        return None
+    return Channel(
+        callsign=args.call,
+        grid=args.grid,
+        frequency=round(args.frequency * 1_000_000),
+        baud=args.baud,
+        power=args.power,
+        height=args.height,
+        gain=args.gain,
+        direction=args.direction,
+        hours=args.hours,
+        service_code=args.service_code,
+    )
 
 
 def when(t: float | None) -> str:
@@ -105,26 +168,38 @@ def make_gateway(args: argparse.Namespace, password: str) -> RmsGateway:
         post_office=args.post_office,
         grid=args.grid,
         banner=banner,
+        beacon=make_beacon(args),
     )
 
 
-async def run(gw: RmsGateway, args: argparse.Namespace) -> None:
+async def run(
+    gw: RmsGateway, args: argparse.Namespace, api: WinlinkApi | None = None
+) -> None:
     host, _, port = args.kiss.rpartition(":")
     config = LinkConfig(n1=args.paclen, k=args.window, t1=args.t1, n2=args.retries)
-    kiss_task = asyncio.ensure_future(
-        gw.run_kiss(host or "localhost", int(port), config=config)
-    )
+    tasks = [
+        asyncio.ensure_future(gw.run_kiss(host or "localhost", int(port), config=config))
+    ]
+    channel = make_channel(args)
+    if api is not None and channel is not None:
+        tasks.append(
+            asyncio.ensure_future(
+                keep_registered(api, channel, ready=lambda: gw.interface_up)
+            )
+        )
     if args.idle_exit > 0:
         await gw.wait_idle(args.idle_exit * 60)
         logging.info("no connections for %g min, exiting", args.idle_exit)
-        kiss_task.cancel()
-    await asyncio.gather(kiss_task, return_exceptions=args.idle_exit > 0)
+        for t in tasks:
+            t.cancel()
+    await asyncio.gather(*tasks, return_exceptions=args.idle_exit > 0)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if args.list:
-        list_mail(Store(args.store), args.waiting)
+        with Store(args.store) as store:
+            list_mail(store, args.waiting)
         return 0
     logging.basicConfig(
         level=logging.DEBUG if args.verbose > 1 else logging.INFO,
@@ -138,10 +213,26 @@ def main(argv: list[str] | None = None) -> int:
             "set WINLINK_GW_PASSWORD to the gateway's Winlink password", file=sys.stderr
         )
         return 2
+    api = None
+    if args.frequency is not None:
+        key = os.environ.get("WINLINK_API_KEY", "")
+        if not key:
+            print(
+                "set WINLINK_API_KEY to your Winlink web service access key "
+                "to list the gateway (--frequency)",
+                file=sys.stderr,
+            )
+            return 2
+        api = WinlinkApi(key)
+    gw = None
     try:
-        asyncio.run(run(make_gateway(args, password), args))
+        gw = make_gateway(args, password)
+        asyncio.run(run(gw, args, api))
     except KeyboardInterrupt:
         pass
+    finally:
+        if gw is not None and gw.store is not None:
+            gw.store.close()
     return 0
 
 
