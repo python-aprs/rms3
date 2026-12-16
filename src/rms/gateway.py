@@ -17,7 +17,9 @@ Run one over Dire Wolf's KISS TCP port::
     await gw.run_kiss("localhost", 8001)
 
 or attach it to an ``ax253.link.LinkEndpoint`` you already have with
-``gw.attach(endpoint)``. ``RmsGateway.serve`` is an
+``gw.attach(endpoint)``. With ``beacon=Beacon()``, ``run_kiss`` also sends
+an ID beacon on the interface (see ``beacon``), and ``directory`` keeps the
+gateway listed in the Winlink gateway directory. ``RmsGateway.serve`` is an
 ``asyncio.start_server``-style callback, so it also answers over TCP.
 """
 
@@ -33,6 +35,7 @@ import kiss
 from ax253.link import LinkConfig, LinkEndpoint
 
 from . import cms, postoffice
+from .beacon import Beacon, send_beacons
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +57,7 @@ class RmsGateway:
         banner: Iterable[str] = (),
         login_timeout: float = 20.0,
         close_wait: float = 180.0,
+        beacon: Beacon | None = None,
     ) -> None:
         """
         :param call: the gateway's callsign with SSID, e.g. ``N0CALL-10``
@@ -68,6 +72,8 @@ class RmsGateway:
         :param login_timeout: seconds for each CMS login step
         :param close_wait: seconds to let the last bytes be acknowledged
             before hanging up anyway
+        :param beacon: send this beacon on the KISS interface ``run_kiss``
+            connects to; its text defaults to the greeting's first line
         """
         if post_office != "off" and store is None:
             if post_office == "always":
@@ -87,17 +93,26 @@ class RmsGateway:
         self.banner = list(banner)
         self.login_timeout = login_timeout
         self.close_wait = close_wait
+        self.beacon = beacon
+        self.interface_up = False
+        """Whether ``run_kiss`` is connected to its TNC right now."""
         self.sessions = 0
         """Connections being served right now."""
         self.last_activity = time.monotonic()
         """``time.monotonic()`` of the last connection or relayed data."""
 
-    def greeting(self) -> bytes:
-        """What a station sees first, before the CMS's own prompt."""
+    def identity(self) -> str:
+        """The greeting's first line, which is also the default beacon text."""
         text = f"{self.call} - Winlink RMS gateway"
         if self.grid:
             text += f" ({self.grid})"
-        return ("\r".join([text, *self.banner]) + "\r\r").encode("latin1", "replace")
+        return text
+
+    def greeting(self) -> bytes:
+        """What a station sees first, before the CMS's own prompt."""
+        return ("\r".join([self.identity(), *self.banner]) + "\r\r").encode(
+            "latin1", "replace"
+        )
 
     async def serve(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -226,10 +241,19 @@ class RmsGateway:
             log.info("KISS connected to %s:%d", host, port)
             endpoint = LinkEndpoint(protocol, self.call, config=config)
             self.attach(endpoint)
+            beacons = None
+            if self.beacon is not None:
+                beacons = asyncio.ensure_future(
+                    send_beacons(protocol.write, self.call, self.beacon, self.identity())
+                )
+            self.interface_up = True
             try:
                 async for _frame in protocol.read():
                     pass  # not for the gateway (UI frames, other stations)
             finally:
+                self.interface_up = False
+                if beacons is not None:
+                    beacons.cancel()
                 endpoint.close()
                 transport.close()
             log.warning("KISS connection lost")

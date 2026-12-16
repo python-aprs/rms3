@@ -33,6 +33,43 @@ a `LinkEndpoint` you already have (another TNC, a KISS port number, APRS on
 the same radio), call `gw.attach(endpoint)` instead. `gw.serve` is an
 `asyncio.start_server`-style callback, so a gateway can answer over TCP too.
 
+## Beacons
+
+With a `Beacon`, `run_kiss` sends a UI frame from the gateway callsign on
+its KISS interface every `interval` seconds, so stations scanning the
+channel know it's there:
+
+```python
+from rms import Beacon
+
+gw = RmsGateway("N0CALL-10", password, grid="CN87", beacon=Beacon(interval=600))
+# N0CALL-10>ID:N0CALL-10 - Winlink RMS gateway (CN87)
+```
+
+`Beacon(text=..., destination=..., path=("WIDE1-1",))` changes what's sent.
+`rms.beacon.send_beacons(write, call, beacon)` sends one on any interface
+you write frames to yourself.
+
+## The gateway directory
+
+`rms.directory` keeps the gateway listed in the Winlink gateway directory
+(the channel list Winlink Express, Pat and the winlink.org map show), as
+the Linux RMS Gateway's `rmsgw_aci` does: it posts the channel record to
+api.winlink.org every two hours less a minute, and the program version
+daily, but only while the radio interface is up.
+
+```python
+from rms import Channel, WinlinkApi, keep_registered
+
+channel = Channel(callsign="N0CALL-10", grid="CN87AA", frequency=145_050_000, power=25)
+api = WinlinkApi(key)  # your Winlink web service access key
+await keep_registered(api, channel, ready=lambda: gw.interface_up)
+```
+
+The Winlink web API needs an access key, which the Winlink Development Team
+issues per program. rms3 doesn't come with one, so you'll need to ask the
+WDT for a key and pass it in.
+
 ## Post office mode
 
 With a `Store`, the gateway becomes a post office when no CMS can be
@@ -66,9 +103,17 @@ WINLINK_GW_PASSWORD=... rms-gateway --call N0CALL-10 --kiss localhost:8001 --gri
 rms-gateway --list --store postoffice.sqlite        # the post office's mail
 ```
 
+Beacon every 10 minutes and stay listed in the gateway directory:
+
+```sh
+WINLINK_GW_PASSWORD=... WINLINK_API_KEY=... rms-gateway --call N0CALL-10 \
+    --grid CN87AA --beacon-every 10 --frequency 145.05 --power 25 --height 30
+```
+
 `rms-gateway --help` lists the AX.25 settings (`--paclen`, `--window`,
-`--t1`, `--retries`), `--cms` fallbacks, `--banner`, `--post-office`, and
-`--idle-exit`, which stops the gateway after a quiet spell.
+`--t1`, `--retries`), `--cms` fallbacks, `--banner`, `--post-office`, the
+beacon and directory settings, and `--idle-exit`, which stops the gateway
+after a quiet spell.
 
 ## Development
 
