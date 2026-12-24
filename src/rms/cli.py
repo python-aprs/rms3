@@ -21,6 +21,9 @@ up::
     $ WINLINK_API_KEY=... rms-gateway --call N0CALL-10 --grid CN87AA \\
         --frequency 145.05 --power 25 --height 30 --beacon-every 10
 
+``--vara localhost:8300`` answers calls through a modem with VARA's TCP
+interface instead of AX.25 over KISS.
+
 With ``--idle-exit``, it exits after that many minutes without a connection.
 """
 
@@ -46,6 +49,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument("--call", help="gateway callsign with SSID, e.g. N0CALL-10")
     p.add_argument("--kiss", default="localhost:8001", help="KISS TCP host:port")
+    p.add_argument(
+        "--vara",
+        metavar="HOST:PORT",
+        help="use the VARA modem with this command port instead of --kiss",
+    )
     p.add_argument(
         "--cms",
         action="append",
@@ -101,6 +109,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         p.error("--window must be 1-7")
     if args.frequency is not None and not args.grid:
         p.error("--frequency (the gateway directory) needs --grid")
+    if args.vara and (args.frequency is not None or args.beacon_every):
+        p.error("--beacon-every and --frequency are for packet channels, not --vara")
     if args.beacon_every < 0:
         p.error("--beacon-every can't be negative")
     return args
@@ -175,11 +185,14 @@ def make_gateway(args: argparse.Namespace, password: str) -> RmsGateway:
 async def run(
     gw: RmsGateway, args: argparse.Namespace, api: WinlinkApi | None = None
 ) -> None:
-    host, _, port = args.kiss.rpartition(":")
-    config = LinkConfig(n1=args.paclen, k=args.window, t1=args.t1, n2=args.retries)
-    tasks = [
-        asyncio.ensure_future(gw.run_kiss(host or "localhost", int(port), config=config))
-    ]
+    host, _, port = (args.vara or args.kiss).rpartition(":")
+    host = host or "localhost"
+    if args.vara:
+        modem = gw.run_vara(host, int(port))
+    else:
+        config = LinkConfig(n1=args.paclen, k=args.window, t1=args.t1, n2=args.retries)
+        modem = gw.run_kiss(host, int(port), config=config)
+    tasks = [asyncio.ensure_future(modem)]
     channel = make_channel(args)
     if api is not None and channel is not None:
         tasks.append(
