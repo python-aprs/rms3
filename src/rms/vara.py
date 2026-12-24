@@ -89,7 +89,8 @@ class VaraWriter:
         # the last bytes. BUFFER says that they have arrived.
         try:
             await self.data.drain()
-            await asyncio.wait_for(self.reported.wait(), REPORT_WAIT)
+            async with asyncio.timeout(REPORT_WAIT):
+                await self.reported.wait()
         except TimeoutError:
             pass
         if not self.ended.is_set():
@@ -162,7 +163,9 @@ class VaraLink:
     async def read_commands(self, reader: asyncio.StreamReader) -> None:
         while True:
             try:
-                raw = await asyncio.wait_for(reader.readuntil(b"\r"), IAMALIVE)
+                # Not wait_for: Python 3.11's can swallow a cancellation.
+                async with asyncio.timeout(IAMALIVE):
+                    raw = await reader.readuntil(b"\r")
             except TimeoutError:
                 raise VaraError("the modem went silent") from None
             except asyncio.IncompleteReadError:
