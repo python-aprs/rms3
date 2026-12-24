@@ -19,7 +19,10 @@ Run one over Dire Wolf's KISS TCP port::
 or attach it to an ``ax253.link.LinkEndpoint`` you already have with
 ``gw.attach(endpoint)``. With ``beacon=Beacon()``, ``run_kiss`` also sends
 an ID beacon on the interface (see ``beacon``), and ``directory`` keeps the
-gateway listed in the Winlink gateway directory. ``RmsGateway.serve`` is an
+gateway listed in the Winlink gateway directory. ``gw.run_vara(host, port)``
+does the same over a modem with VARA's TCP interface (see ``vara``).
+One gateway can run several of these at once, each on its own radio or
+modem. ``RmsGateway.serve`` is an
 ``asyncio.start_server``-style callback, so it also answers over TCP.
 """
 
@@ -36,6 +39,8 @@ from ax253.link import LinkConfig, LinkEndpoint
 
 from . import cms, postoffice
 from .beacon import Beacon, send_beacons
+from .vara import DEFAULT_PORT as VARA_PORT
+from .vara import VaraError, VaraLink
 
 log = logging.getLogger(__name__)
 
@@ -94,12 +99,20 @@ class RmsGateway:
         self.login_timeout = login_timeout
         self.close_wait = close_wait
         self.beacon = beacon
-        self.interface_up = False
-        """Whether ``run_kiss`` is connected to its TNC right now."""
+        self._up: set[tuple[str, int]] = set()
         self.sessions = 0
         """Connections being served right now."""
         self.last_activity = time.monotonic()
         """``time.monotonic()`` of the last connection or relayed data."""
+
+    @property
+    def interface_up(self) -> bool:
+        """Whether any ``run_kiss`` or ``run_vara`` has its modem right now."""
+        return bool(self._up)
+
+    def is_up(self, host: str, port: int) -> bool:
+        """Whether the one for this address does."""
+        return (host, port) in self._up
 
     def identity(self) -> str:
         """The greeting's first line, which is also the default beacon text."""
@@ -246,17 +259,37 @@ class RmsGateway:
                 beacons = asyncio.ensure_future(
                     send_beacons(protocol.write, self.call, self.beacon, self.identity())
                 )
-            self.interface_up = True
+            self._up.add((host, port))
             try:
                 async for _frame in protocol.read():
                     pass  # not for the gateway (UI frames, other stations)
             finally:
-                self.interface_up = False
+                self._up.discard((host, port))
                 if beacons is not None:
                     beacons.cancel()
                 endpoint.close()
                 transport.close()
             log.warning("KISS connection lost")
+            await asyncio.sleep(retry)
+
+    async def run_vara(
+        self, host: str, port: int = VARA_PORT, *, retry: float = 5.0
+    ) -> None:
+        """Answer calls through a VARA modem, reconnecting to it forever.
+
+        ``port`` is its command port; the data port is the one after it. The
+        beacon isn't sent: it is an AX.25 frame.
+        """
+        while True:
+            link = VaraLink(self.call, self.serve)
+            try:
+                await link.open(host, port)
+                self._up.add((host, port))
+                await link.run()
+            except (OSError, VaraError) as e:
+                log.warning("VARA %s:%d: %s; retrying in %.0f s", host, port, e, retry)
+            finally:
+                self._up.discard((host, port))
             await asyncio.sleep(retry)
 
     async def wait_idle(self, seconds: float, poll: float | None = None) -> None:
