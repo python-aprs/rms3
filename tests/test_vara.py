@@ -220,3 +220,39 @@ def test_cli(tmp_path, capsys):
     with pytest.raises(SystemExit):
         cli.parse_args([*argv, "--beacon-every", "10"])
     assert "not --vara" in capsys.readouterr().err
+
+
+async def test_several_modems_on_one_gateway(modem, tmp_path):
+    """--kiss and --vara together: a call on one, and either can go away."""
+    tncs = []
+
+    async def tnc(reader, writer):
+        tncs.append(writer)
+        await reader.read()
+
+    server = await asyncio.start_server(tnc, "127.0.0.1", 0)
+    kiss_port = server.sockets[0].getsockname()[1]
+    fake = FakeCms()
+    argv = ["--call", GW, "--post-office", "off", "--cms", await fake.start()]
+    argv += ["--kiss", f"127.0.0.1:{kiss_port}", "--vara", f"127.0.0.1:{modem.port}"]
+    args = cli.parse_args(argv)
+    gw = cli.make_gateway(args, PASSWORD)
+    task = asyncio.ensure_future(cli.run(gw, args))
+    await modem.ready()
+    async with asyncio.timeout(5):
+        while not (tncs and gw.is_up("127.0.0.1", kiss_port)):
+            await asyncio.sleep(0.005)
+        assert gw.is_up("127.0.0.1", modem.port)
+        tncs[0].close()
+        while gw.is_up("127.0.0.1", kiss_port):
+            await asyncio.sleep(0.005)
+    assert gw.interface_up  # the VARA one still is, and takes calls
+    modem.say(f"CONNECTED W7DG {GW}")
+    await modem.transmitted(b">\r")
+    assert fake.logins == [f"W7DG {GW}"]
+    modem.say("DISCONNECTED")
+    await asyncio.wait_for(gw.wait_idle(0, poll=0.01), 5)
+    await stop(task)
+    assert not gw.interface_up
+    server.close()
+    fake.close()

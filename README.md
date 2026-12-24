@@ -47,6 +47,22 @@ them) does the connected mode itself. `run_vara` answers its calls:
 asyncio.run(gw.run_vara("localhost", 8300))  # the data port is 8301
 ```
 
+### Several modems at once
+
+One gateway can answer on any number of modems in one process:
+
+```python
+await asyncio.gather(
+    gw.run_kiss("localhost", 8001),
+    gw.run_kiss("localhost", 8002, config=LinkConfig(n1=238, t1=25)),
+    gw.run_vara("localhost", 8300),
+)
+```
+
+They share the CMS login and the post office, and a beacon goes out on each
+KISS port. The gateway doesn't keep modems that share a channel from sending
+at the same time; that is up to their own carrier sense.
+
 ## Beacons
 
 With a `Beacon`, `run_kiss` sends a UI frame from the gateway callsign on
@@ -122,6 +138,14 @@ Answer calls through a VARA modem instead of a KISS one:
 
 ```sh
 WINLINK_GW_PASSWORD=... rms-gateway --call N0CALL-10 --vara localhost:8300 --grid CN87
+```
+
+Or through several, with AX.25 settings for one KISS port after commas (the
+options of the same names set them for the rest):
+
+```sh
+WINLINK_GW_PASSWORD=... rms-gateway --call N0CALL-10 --grid CN87 \
+    --kiss localhost:8001 --kiss localhost:8002,paclen=238,t1=25 --vara localhost:8300
 ```
 
 Beacon every 10 minutes and stay listed in the gateway directory:
