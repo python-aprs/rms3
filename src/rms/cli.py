@@ -21,8 +21,18 @@ up::
     $ WINLINK_API_KEY=... rms-gateway --call N0CALL-10 --grid CN87AA \\
         --frequency 145.05 --power 25 --height 30 --beacon-every 10
 
+``--vara localhost:8300`` answers calls through a modem with VARA's TCP
+interface instead of AX.25 over KISS. One gateway can serve several modems:
+repeat ``--kiss`` and ``--vara``, giving a KISS port AX.25 settings of its
+own after commas::
+
+    $ rms-gateway --call N0CALL-10 --kiss localhost:8001 \\
+        --kiss localhost:8002,paclen=238,t1=25 --vara localhost:8300
+
 With ``--idle-exit``, it exits after that many minutes without a connection.
 """
+
+from __future__ import annotations
 
 import argparse
 import asyncio
@@ -30,6 +40,8 @@ import datetime
 import logging
 import os
 import sys
+from dataclasses import dataclass, field
+from typing import Any
 
 from ax253.link import LinkConfig
 
@@ -39,13 +51,67 @@ from .directory import Channel, WinlinkApi, keep_registered
 from .gateway import RmsGateway
 from .postoffice import Store, decode_subject
 
+LINK_SETTINGS = {"paclen": int, "window": int, "t1": float, "retries": int}
+
+
+@dataclass(frozen=True)
+class Port:
+    """A modem's TCP address, with the AX.25 settings given for it."""
+
+    host: str
+    port: int
+    settings: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def parse(cls, text: str) -> Port:
+        """``[host:]port``, for ``--vara``."""
+        host, _, port = text.rpartition(":")
+        if not port.isdecimal() or not 0 < int(port) < 65536:
+            raise argparse.ArgumentTypeError(f"{text!r} isn't HOST:PORT")
+        return cls(host or "localhost", int(port))
+
+    @classmethod
+    def parse_kiss(cls, text: str) -> Port:
+        """``[host:]port[,paclen=238,...]``."""
+        address, *rest = text.split(",")
+        settings: dict[str, Any] = {}
+        for item in rest:
+            name, _, value = item.strip().partition("=")
+            try:
+                settings[name] = LINK_SETTINGS[name](value)
+            except (KeyError, ValueError):
+                raise argparse.ArgumentTypeError(
+                    f"{item!r} isn't one of {', '.join(LINK_SETTINGS)}, = and a number"
+                ) from None
+        at = cls.parse(address)
+        return cls(at.host, at.port, settings)
+
+    def link_config(self, args: argparse.Namespace) -> LinkConfig:
+        """Its own settings, and the command line's for the others."""
+        s = {name: getattr(args, name) for name in LINK_SETTINGS} | self.settings
+        return LinkConfig(n1=s["paclen"], k=s["window"], t1=s["t1"], n2=s["retries"])
+
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         prog="rms-gateway", description=(__doc__ or "").strip().splitlines()[0]
     )
     p.add_argument("--call", help="gateway callsign with SSID, e.g. N0CALL-10")
-    p.add_argument("--kiss", default="localhost:8001", help="KISS TCP host:port")
+    p.add_argument(
+        "--kiss",
+        action="append",
+        type=Port.parse_kiss,
+        metavar="HOST:PORT[,SETTING=N...]",
+        help="KISS TCP port (default localhost:8001, without --vara), repeat for more; "
+        "settings are paclen, window, t1 and retries, for this port only",
+    )
+    p.add_argument(
+        "--vara",
+        action="append",
+        type=Port.parse,
+        metavar="HOST:PORT",
+        help="command port of a VARA modem, repeat for more",
+    )
     p.add_argument(
         "--cms",
         action="append",
@@ -81,7 +147,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     b.add_argument("--beacon-path", default="", help="digipeaters, comma separated")
     d = p.add_argument_group(
         "gateway directory",
-        "List the gateway on winlink.org while the KISS interface is up. Needs the "
+        "List the gateway on winlink.org while the (first) KISS interface is up. Needs the "
         "web service access key the Winlink Development Team issued you, in "
         "WINLINK_API_KEY, and --frequency.",
     )
@@ -97,10 +163,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = p.parse_args(argv)
     if not args.list and not args.call:
         p.error("--call is required")
-    if not 1 <= args.window <= 7:
+    args.vara = args.vara or []
+    if not args.kiss:
+        args.kiss = [] if args.vara else [Port("localhost", 8001)]
+    ports = [(x.host, x.port) for x in args.kiss + args.vara]
+    if len(set(ports)) < len(ports):
+        p.error("the same --kiss or --vara port twice")
+    if not all(1 <= x.settings.get("window", args.window) <= 7 for x in args.kiss):
         p.error("--window must be 1-7")
     if args.frequency is not None and not args.grid:
         p.error("--frequency (the gateway directory) needs --grid")
+    if not args.kiss and (args.frequency is not None or args.beacon_every):
+        p.error("--beacon-every and --frequency are for packet channels, not --vara")
     if args.beacon_every < 0:
         p.error("--beacon-every can't be negative")
     return args
@@ -175,16 +249,17 @@ def make_gateway(args: argparse.Namespace, password: str) -> RmsGateway:
 async def run(
     gw: RmsGateway, args: argparse.Namespace, api: WinlinkApi | None = None
 ) -> None:
-    host, _, port = args.kiss.rpartition(":")
-    config = LinkConfig(n1=args.paclen, k=args.window, t1=args.t1, n2=args.retries)
-    tasks = [
-        asyncio.ensure_future(gw.run_kiss(host or "localhost", int(port), config=config))
-    ]
+    modems = [gw.run_kiss(x.host, x.port, config=x.link_config(args)) for x in args.kiss]
+    modems += [gw.run_vara(x.host, x.port) for x in args.vara]
+    tasks = [asyncio.ensure_future(m) for m in modems]
     channel = make_channel(args)
     if api is not None and channel is not None:
+        first = args.kiss[0]
         tasks.append(
             asyncio.ensure_future(
-                keep_registered(api, channel, ready=lambda: gw.interface_up)
+                keep_registered(
+                    api, channel, ready=lambda: gw.is_up(first.host, first.port)
+                )
             )
         )
     if args.idle_exit > 0:

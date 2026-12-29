@@ -2,7 +2,7 @@
 Winlink over AX.25: an RMS gateway, CMS login, and a B2F post office.
 
 ``RmsGateway`` answers AX.25 connected-mode calls (``ax253.link``, usually
-over Dire Wolf's KISS port) and relays each station to a Winlink CMS with
+over Dire Wolf's KISS port) or calls to a VARA modem (``vara``), and relays each station to a Winlink CMS with
 Secure Gateway Login, like the Linux RMS Gateway. When no CMS can be
 reached it can act as a post office instead, answering B2F itself and
 holding mail for stations that connect later::
@@ -20,7 +20,7 @@ in the Winlink gateway directory. ``rms-gateway``
 (or ``python -m rms``) is a command-line gateway.
 """
 
-from . import beacon, cms, directory, lzhuf, postoffice
+from . import beacon, cms, directory, lzhuf, postoffice, vara
 from .beacon import Beacon
 from .cms import CmsServer, CmsSession, LoginError, Unreachable
 from .directory import Channel, WinlinkApi, keep_registered
@@ -44,4 +44,5 @@ __all__ = [
     "keep_registered",
     "lzhuf",
     "postoffice",
+    "vara",
 ]

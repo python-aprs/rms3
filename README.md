@@ -33,6 +33,36 @@ a `LinkEndpoint` you already have (another TNC, a KISS port number, APRS on
 the same radio), call `gw.attach(endpoint)` instead. `gw.serve` is an
 `asyncio.start_server`-style callback, so a gateway can answer over TCP too.
 
+### Other modems
+
+Any modem with a KISS TCP port works as it is. For
+[Modem73](https://github.com/RFnexus/modem73), pick the AX.25 settings to
+match its frames: `--paclen 238` fills a 256-byte one (16 bytes of AX.25
+header and 2 of length), and its slower turnaround wants `--t1 25`.
+
+A modem with VARA's TCP interface (VARA HF, VARA FM, or one compatible with
+them) does the connected mode itself. `run_vara` answers its calls:
+
+```python
+asyncio.run(gw.run_vara("localhost", 8300))  # the data port is 8301
+```
+
+### Several modems at once
+
+One gateway can answer on any number of modems in one process:
+
+```python
+await asyncio.gather(
+    gw.run_kiss("localhost", 8001),
+    gw.run_kiss("localhost", 8002, config=LinkConfig(n1=238, t1=25)),
+    gw.run_vara("localhost", 8300),
+)
+```
+
+They share the CMS login and the post office, and a beacon goes out on each
+KISS port. The gateway doesn't keep modems that share a channel from sending
+at the same time; that is up to their own carrier sense.
+
 ## Beacons
 
 With a `Beacon`, `run_kiss` sends a UI frame from the gateway callsign on
@@ -93,6 +123,7 @@ password, and `"off"` turns it off.
   `CmsSession` (streams with the CMS keepalives taken out).
 - `rms.postoffice.serve` runs the CMS side of a B2F session over any
   asyncio streams, with a `Store` for the mail.
+- `rms.vara` answers calls through a modem with VARA's TCP interface.
 - `rms.lzhuf` is the B2 compression Winlink uses, byte for byte the same as
   wl2k-go's.
 
@@ -101,6 +132,20 @@ password, and `"off"` turns it off.
 ```sh
 WINLINK_GW_PASSWORD=... rms-gateway --call N0CALL-10 --kiss localhost:8001 --grid CN87
 rms-gateway --list --store postoffice.sqlite        # the post office's mail
+```
+
+Answer calls through a VARA modem instead of a KISS one:
+
+```sh
+WINLINK_GW_PASSWORD=... rms-gateway --call N0CALL-10 --vara localhost:8300 --grid CN87
+```
+
+Or through several, with AX.25 settings for one KISS port after commas (the
+options of the same names set them for the rest):
+
+```sh
+WINLINK_GW_PASSWORD=... rms-gateway --call N0CALL-10 --grid CN87 \
+    --kiss localhost:8001 --kiss localhost:8002,paclen=238,t1=25 --vara localhost:8300
 ```
 
 Beacon every 10 minutes and stay listed in the gateway directory:
